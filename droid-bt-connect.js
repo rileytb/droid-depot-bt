@@ -16,6 +16,17 @@ const fromHexString = (hexString) =>
       .map((byte) => parseInt(byte, 16))
   );
 
+const INITIAL_COMMANDS = [
+  '222001',
+  '222001',
+  '222001',
+  '222001',
+  '27420f4444001f00',
+  '27420f4444001802',
+  '27420f4444001f00',
+  '27420f4444001802',
+];
+
 async function writeHex(hex) {
   const data = fromHexString(hex);
   if (writeC.properties.writeWithoutResponse) {
@@ -23,6 +34,27 @@ async function writeHex(hex) {
   } else {
     await writeC.writeValue(data);
   }
+}
+
+async function connectWithRetry(device, maxAttempts = 3, retryDelayMs = 500) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await device.gatt.connect();
+    } catch (error) {
+      const isRetryable = error && error.name === 'NetworkError';
+      if (!isRetryable || attempt === maxAttempts) {
+        throw error;
+      }
+      console.warn(
+        `GATT connect attempt ${attempt}/${maxAttempts} failed (${error.message}); retrying in ${retryDelayMs}ms...`
+      );
+      await sleep(retryDelayMs);
+    }
+  }
+}
+
+function logDisconnect() {
+  console.warn(`GATT server disconnected at ${new Date().toISOString()}`);
 }
 
 document.getElementById('connect-button').addEventListener('click', async function () {
@@ -43,9 +75,13 @@ document.getElementById('connect-button').addEventListener('click', async functi
       });
     }
 
+    console.log(`Selected device: ${device.name || '(unnamed)'} (${device.id})`);
+    device.removeEventListener('gattserverdisconnected', logDisconnect);
+    device.addEventListener('gattserverdisconnected', logDisconnect);
+
     console.log('Connecting to GATT Service...');
     progressStep();
-    const server = await device.gatt.connect();
+    const server = await connectWithRetry(device);
 
     console.log('Getting Droid...');
     progressStep();
@@ -71,28 +107,18 @@ document.getElementById('connect-button').addEventListener('click', async functi
   } catch (error) {
     console.log('Argh! ' + error);
     clearProgress();
-    setErrorText();
+    setErrorText(error);
   }
 });
 
 async function initialWrites() {
-  await sleep(1500);
-  await writeHex('222001');
-  await sleep(1500);
-  await writeHex('222001');
-  await sleep(1500);
-  await writeHex('222001');
-  await sleep(1500);
-  await writeHex('222001');
-  await sleep(1500);
-  await writeHex('27420f4444001f00');
-  await sleep(1500);
-  await writeHex('27420f4444001802');
-  await sleep(1500);
-  await writeHex('27420f4444001f00');
-  await sleep(1500);
-  await writeHex('27420f4444001802');
-  await sleep(2000);
+  // Send the initial wake/handshake immediately after connecting so the droid
+  // or OS BLE stack does not drop an idle link before the first write.
+  for (const command of INITIAL_COMMANDS) {
+    await writeHex(command);
+    await sleep(500);
+  }
+  await sleep(1000);
   return writeC;
 }
 
@@ -131,8 +157,9 @@ function clearProgress() {
   }
 }
 
-function setErrorText() {
-  document.getElementById('error-text').textContent = 'Error connecting to droid...';
+function setErrorText(error) {
+  const detail = error && error.message ? `: ${error.message}` : '...';
+  document.getElementById('error-text').textContent = `Error connecting to droid${detail}`;
 }
 
 function clearErrorText() {
